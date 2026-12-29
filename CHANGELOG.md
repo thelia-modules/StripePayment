@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.0.1] - 2026-12-29
+
+Stripe Checkout with a payment method that confirms later (bank debit, transfer): add the events
+`checkout.session.async_payment_succeeded` and `checkout.session.async_payment_failed` to the webhook of your Stripe
+dashboard. Without the first one, such an order now stays unpaid.
+
+If your shop follows up its unpaid orders, delay the reminders of these orders or exclude the module from the
+follow-up: a bank debit can take up to two weeks, and the buyer would be asked to pay twice.
+
+### Fixed
+
+- An order in a currency without cents (yen, won…) was charged a hundred times its amount. The amount now follows the
+  way Stripe counts each currency, those of three decimals included.
+- With Stripe Checkout, an order whose payment method confirms later was paid before the money was taken. It now waits
+  for Stripe to announce the payment, and is cancelled when that payment fails.
+- The order confirmation is sent to the customer once, when the order is paid, and no longer again when a parcel leaves.
+
 ## [6.0.0] - 2026-11-17
 
 A major version: the embedded payment form (Stripe Elements) is reworked, and
