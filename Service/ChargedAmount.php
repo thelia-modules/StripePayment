@@ -17,6 +17,15 @@ use Thelia\Model\OrderPaymentPartQuery;
  */
 final readonly class ChargedAmount
 {
+    /**
+     * The currencies Stripe counts in whole units (https://docs.stripe.com/currencies) and in thousandths, every
+     * other one in hundredths. Stripe's own list, not ISO 4217: ISK and UGX have no decimal, yet Stripe takes them
+     * in hundredths.
+     */
+    private const array ZERO_DECIMAL_CURRENCIES = ['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'];
+    private const array THREE_DECIMAL_CURRENCIES = ['BHD', 'JOD', 'KWD', 'OMR', 'TND'];
+    private const array WHOLE_UNITS_IN_HUNDREDTHS = ['ISK', 'UGX'];
+
     public function __construct(private EventDispatcherInterface $dispatcher)
     {
     }
@@ -37,7 +46,16 @@ final readonly class ChargedAmount
      */
     public function forStripe(Order $order): int
     {
-        return (int) round((float) $this->of($order) * 100);
+        $amount = (float) $this->of($order);
+        $currency = strtoupper((string) $order->getCurrency()?->getCode());
+
+        return match (true) {
+            \in_array($currency, self::ZERO_DECIMAL_CURRENCIES, true) => (int) round($amount),
+            // In thousandths, rounded to the hundredth as the totals of the shop are.
+            \in_array($currency, self::THREE_DECIMAL_CURRENCIES, true) => (int) round($amount * 100) * 10,
+            \in_array($currency, self::WHOLE_UNITS_IN_HUNDREDTHS, true) => (int) round($amount) * 100,
+            default => (int) round($amount * 100),
+        };
     }
 
     /**

@@ -7,10 +7,13 @@ namespace StripePayment\Tests;
 // The tests are found by their path, not by an autoload: the shared fixtures are loaded the same way.
 require_once __DIR__.'/PaymentPartsFixtures.php';
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use Stripe\Exception\InvalidRequestException;
 use StripePayment\Classes\StripePaymentException;
 use StripePayment\Service\ChargedAmount;
 use StripePayment\StripePayment;
+use Thelia\Model\Currency;
+use Thelia\Model\CurrencyQuery;
 use Thelia\Module\BalanceChargingPaymentModuleInterface;
 use Thelia\Test\IntegrationTestCase;
 
@@ -48,6 +51,28 @@ final class BalanceChargingTest extends IntegrationTestCase
         self::assertSame('100.000000', $this->chargedAmount()->of($order));
         self::assertSame(10000, $this->chargedAmount()->forStripe($order));
         self::assertFalse($this->chargedAmount()->isPaidInParts($order));
+    }
+
+    /**
+     * @return iterable<string, array{string, string, int}>
+     */
+    public static function amountsByCurrency(): iterable
+    {
+        yield 'hundredths' => ['USD', '1200.50', 120050];
+        yield 'no decimal' => ['JPY', '1200', 1200];
+        yield 'no decimal, balance rounded to the unit' => ['KRW', '1200.60', 1201];
+        yield 'no decimal, sent in hundredths' => ['ISK', '1200', 120000];
+        yield 'three decimals, rounded to the hundredth' => ['KWD', '12.345', 12350];
+    }
+
+    #[DataProvider('amountsByCurrency')]
+    public function testTheAmountIsCountedTheWayStripeCountsTheCurrencyOfTheOrder(string $code, string $total, int $expected): void
+    {
+        $order = $this->orderOf100();
+        $order->setPostage($total)->setCurrencyId($this->currency($code)->getId())->save($this->getPropelConnection());
+
+        self::assertSame($expected, $this->chargedAmount()->forStripe($order));
+        self::assertSame($expected, $this->module()->checkoutSessionPayload($order)['line_items'][0]['price_data']['unit_amount']);
     }
 
     public function testTheCheckoutSessionOfAPartPaidOrderHoldsTheBalanceOnASingleLine(): void
@@ -93,6 +118,18 @@ final class BalanceChargingTest extends IntegrationTestCase
             'Invalid parameters were supplied to Stripe.',
             $message->invoke($this->module(), InvalidRequestException::factory('No such price', 400, null, null, null, 'resource_missing')),
         );
+    }
+
+    private function currency(string $code): Currency
+    {
+        $currency = CurrencyQuery::create()->findOneByCode($code);
+
+        if (null === $currency) {
+            $currency = (new Currency())->setCode($code)->setSymbol($code)->setRate(1.0)->setLocale('en_US')->setName($code);
+            $currency->save($this->getPropelConnection());
+        }
+
+        return $currency;
     }
 
     private function module(): StripePayment
