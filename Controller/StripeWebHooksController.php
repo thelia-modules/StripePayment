@@ -16,6 +16,7 @@ use Thelia\Controller\Front\BaseFrontController;
 use Thelia\Core\Event\Order\OrderEvent;
 use Thelia\Core\Event\TheliaEvents;
 use Symfony\Component\HttpFoundation\Response;
+use Thelia\Model\Order;
 use Thelia\Model\OrderQuery;
 use Thelia\Model\OrderStatusQuery;
 
@@ -67,6 +68,13 @@ class StripeWebHooksController extends BaseFrontController
                         /** @var Session $sessionCompleted */
                         $sessionCompleted = $event->data->object;
                         $this->handleSessionCompleted($sessionCompleted, $dispatcher);
+                        break;
+                    // The outcome of a payment method that confirms days later, such as a SEPA direct debit.
+                    case 'checkout.session.async_payment_succeeded':
+                        $this->setOrderToPaid($this->orderOfSession($event->data->object), $dispatcher);
+                        break;
+                    case 'checkout.session.async_payment_failed':
+                        $this->handleSessionPaymentFailed($event->data->object, $dispatcher);
                         break;
                     // No waiting here: the order exists before its PaymentIntent, in both modes.
                     case 'payment_intent.succeeded':
@@ -121,14 +129,42 @@ class StripeWebHooksController extends BaseFrontController
 
     protected function handleSessionCompleted(Session $sessionCompleted, EventDispatcherInterface $dispatcher)
     {
-        $order = OrderQuery::create()
-            ->findOneByRef($sessionCompleted->client_reference_id);
+        $order = $this->orderOfSession($sessionCompleted);
 
-        if (null === $order) {
-            throw new \Exception("Order with reference $sessionCompleted->client_reference_id not found");
+        // The buyer went through the session, the money has not arrived: Stripe says later whether it did.
+        if (Session::PAYMENT_STATUS_UNPAID === ($sessionCompleted['payment_status'] ?? null)) {
+            (new StripePaymentLog())->logText(
+                sprintf('Order %s waits for the outcome of its payment: the Checkout session is completed, not paid yet.', $order->getRef()),
+                StripePaymentLog::INFO
+            );
+
+            return;
         }
 
         $this->setOrderToPaid($order, $dispatcher);
+    }
+
+    private function handleSessionPaymentFailed(Session $session, EventDispatcherInterface $dispatcher): void
+    {
+        $order = $this->orderOfSession($session);
+
+        // Paid some other way meanwhile, or marked paid by the merchant: not for this failure to undo.
+        if ($order->isPaid(false)) {
+            (new StripePaymentLog())->logText(
+                sprintf('The payment of the Checkout session of order %s failed, but the order is paid: check it.', $order->getRef()),
+                StripePaymentLog::ERROR
+            );
+
+            return;
+        }
+
+        $this->setOrderToCanceled($order, $dispatcher);
+    }
+
+    private function orderOfSession(Session $session): Order
+    {
+        return OrderQuery::create()->findOneByRef($session->client_reference_id)
+            ?? throw new \Exception("Order with reference $session->client_reference_id not found");
     }
 
     protected function handlePaymentIntentSuccess($paymentId, EventDispatcherInterface $dispatcher)

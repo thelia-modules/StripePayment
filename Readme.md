@@ -100,7 +100,14 @@ redirection.
   payment confirmed late cannot charge it.
 
 Both modes need the webhook, with the events `checkout.session.completed`,
-`payment_intent.succeeded` and `payment_intent.payment_failed`. The payment
+`checkout.session.async_payment_succeeded`,
+`checkout.session.async_payment_failed`, `payment_intent.succeeded` and
+`payment_intent.payment_failed`. The two `async_payment` events tell the outcome
+of a payment method that confirms days later (SEPA direct debit, for instance):
+the order stays unpaid until then, and is cancelled when the payment fails. If the shop
+follows up its unpaid orders, leave the bank the time to answer (up to two weeks for a
+direct debit) before a reminder or a cancellation, or exclude this module from the
+follow-up: the buyer would be asked to pay twice. The payment
 methods offered by the embedded form follow the same three settings as Stripe
 Checkout (see *Payment methods*).
 

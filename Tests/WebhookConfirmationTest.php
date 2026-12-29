@@ -83,6 +83,51 @@ final class WebhookConfirmationTest extends IntegrationTestCase
         self::assertSame('settled', $this->stateOfThePartOfStripe($order));
     }
 
+    /**
+     * A SEPA direct debit: the buyer accepted the mandate, the money arrives, or not, days later.
+     */
+    public function testACompletedCheckoutSessionNotPaidYetLeavesTheOrderUnpaidUntilStripeSaysThePaymentSucceeded(): void
+    {
+        $order = $this->orderOf100();
+
+        $completed = $this->receive($this->checkoutSessionOf($order, 'checkout.session.completed', 'unpaid'));
+
+        self::assertSame(Response::HTTP_OK, $completed->getStatusCode(), (string) $completed->getContent());
+        self::assertTrue($this->reread($order)->isNotPaid());
+
+        $succeeded = $this->receive($this->checkoutSessionOf($order, 'checkout.session.async_payment_succeeded', 'paid'));
+
+        self::assertSame(Response::HTTP_OK, $succeeded->getStatusCode(), (string) $succeeded->getContent());
+        self::assertTrue($this->reread($order)->isPaid());
+    }
+
+    public function testAPaymentThatFailsAfterTheCheckoutSessionCancelsTheOrder(): void
+    {
+        $order = $this->orderOf100();
+        $this->receive($this->checkoutSessionOf($order, 'checkout.session.completed', 'unpaid'));
+
+        $response = $this->receive($this->checkoutSessionOf($order, 'checkout.session.async_payment_failed', 'unpaid'));
+
+        self::assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
+        self::assertTrue($this->reread($order)->isCancelled());
+    }
+
+    public function testAPaymentThatFailsLeavesAnOrderPaidMeanwhileAsItIs(): void
+    {
+        $order = $this->orderOf100();
+        $this->receive($this->checkoutSessionOf($order, 'checkout.session.completed', 'paid'));
+
+        $response = $this->receive($this->checkoutSessionOf($order, 'checkout.session.async_payment_failed', 'unpaid'));
+
+        self::assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
+        self::assertTrue($this->reread($order)->isPaid());
+    }
+
+    private function reread(Order $order): Order
+    {
+        return OrderQuery::create()->findPk($order->getId()) ?? self::fail('The order is gone.');
+    }
+
     private function dispatcher(): EventDispatcherInterface
     {
         return static::getContainer()->get('event_dispatcher');
@@ -98,11 +143,19 @@ final class WebhookConfirmationTest extends IntegrationTestCase
      */
     private function completedCheckoutSessionOf(Order $order): array
     {
+        return $this->checkoutSessionOf($order, 'checkout.session.completed', 'paid');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function checkoutSessionOf(Order $order, string $type, string $paymentStatus): array
+    {
         return [
             'id' => 'evt_test',
             'object' => 'event',
-            'type' => 'checkout.session.completed',
-            'data' => ['object' => ['id' => 'cs_test', 'object' => 'checkout.session', 'client_reference_id' => $order->getRef()]],
+            'type' => $type,
+            'data' => ['object' => ['id' => 'cs_test', 'object' => 'checkout.session', 'client_reference_id' => $order->getRef(), 'payment_status' => $paymentStatus]],
         ];
     }
 
