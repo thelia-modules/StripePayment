@@ -78,12 +78,22 @@ class StripeWebHooksController extends BaseFrontController
                         break;
                     // No waiting here: the order exists before its PaymentIntent, in both modes.
                     case 'payment_intent.succeeded':
+                        // checkout.session.completed, or async_payment_succeeded, pays the order of a session:
+                        // both arrive with this event, in any order.
+                        if ($this->isOfACheckoutSession($event->data->object)) {
+                            (new StripePaymentLog())->logText(
+                                sprintf('PaymentIntent %s succeeded: its Checkout session pays the order.', $event->data->object->id),
+                                StripePaymentLog::INFO
+                            );
+                            break;
+                        }
+
                         $this->handlePaymentIntentSuccess($event->data->object->id, $dispatcher);
                         break;
                     case 'payment_intent.payment_failed':
-                        // The payment form keeps the buyer on its page after a refusal, to pay the same order
-                        // again with the same PaymentIntent: the order is only cancelled when they give up.
-                        if ($this->isOfThePaymentForm($event->data->object)) {
+                        // The payment form and the page of Stripe both keep the buyer after a refusal, to pay the
+                        // same order again with the same PaymentIntent: the order is only cancelled when they give up.
+                        if ($this->isOfThePaymentForm($event->data->object) || $this->isOfACheckoutSession($event->data->object)) {
                             (new StripePaymentLog())->logText(
                                 sprintf('Payment attempt refused on PaymentIntent %s: the order is left to be paid again.', $event->data->object->id),
                                 StripePaymentLog::INFO
@@ -130,6 +140,7 @@ class StripeWebHooksController extends BaseFrontController
     protected function handleSessionCompleted(Session $sessionCompleted, EventDispatcherInterface $dispatcher)
     {
         $order = $this->orderOfSession($sessionCompleted);
+        $this->rememberPaymentIntent($order, $sessionCompleted);
 
         // The buyer went through the session, the money has not arrived: Stripe says later whether it did.
         if (Session::PAYMENT_STATUS_UNPAID === ($sessionCompleted['payment_status'] ?? null)) {
@@ -142,6 +153,23 @@ class StripeWebHooksController extends BaseFrontController
         }
 
         $this->setOrderToPaid($order, $dispatcher);
+    }
+
+    /**
+     * Stripe creates the PaymentIntent of a session after the session itself: this is the first time it is named.
+     */
+    private function rememberPaymentIntent(Order $order, Session $session): void
+    {
+        $paymentIntentId = $session['payment_intent'] ?? null;
+
+        // A paid order keeps the reference of the payment that paid it.
+        if (!\is_string($paymentIntentId) || '' === $paymentIntentId
+            || ('' !== (string) $order->getTransactionRef() && $order->isPaid(false))
+        ) {
+            return;
+        }
+
+        $order->setTransactionRef($paymentIntentId)->save();
     }
 
     private function handleSessionPaymentFailed(Session $session, EventDispatcherInterface $dispatcher): void
@@ -188,16 +216,26 @@ class StripeWebHooksController extends BaseFrontController
             throw new \Exception("Order with transaction ref $paymentId not found");
         }
 
-        $this->setOrderToCanceled($order, $dispatcher);
+        // A Checkout session opened before its PaymentIntent named the order. The buyer may have paid since with
+        // another card, and Stripe sends a refusal again for days: it cancels nothing.
+        (new StripePaymentLog())->logText(
+            sprintf('Payment attempt refused on PaymentIntent %s of order %s: the order is left as it is.', $paymentId, $order->getRef()),
+            StripePaymentLog::INFO
+        );
     }
 
     /**
-     * Only the PaymentIntent the module creates for the payment form names its order; the one of a Checkout session
-     * is created by Stripe.
+     * Only the PaymentIntent the module creates for the payment form carries the id of its order; the one of a
+     * Checkout session is created by Stripe, with the reference of the order alone.
      */
     private function isOfThePaymentForm(object $paymentIntent): bool
     {
         return '' !== (string) ($paymentIntent->metadata['order_id'] ?? '');
+    }
+
+    private function isOfACheckoutSession(object $paymentIntent): bool
+    {
+        return !$this->isOfThePaymentForm($paymentIntent) && '' !== (string) ($paymentIntent->metadata['order_ref'] ?? '');
     }
 
     protected function setOrderToPaid($order, EventDispatcherInterface $dispatcher)

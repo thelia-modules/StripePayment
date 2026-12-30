@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.0.2] - 2026-12-30
+
+### Fixed
+
+- With Stripe Checkout, an order now keeps the PaymentIntent of its payment as its transaction reference. It is written
+  when Stripe announces that the session is completed.
+- With Stripe Checkout, the `payment_intent.succeeded` and `payment_intent.payment_failed` webhooks were answered with a
+  404. They are now accepted. The order is still paid by `checkout.session.completed`, or by
+  `checkout.session.async_payment_succeeded` when the payment method confirms later, so keep these events enabled.
+- The configuration page is fully translated into French, and mistakes in the French texts are corrected.
+
 ## [6.0.1] - 2026-12-29
 
 Stripe Checkout with a payment method that confirms later (bank debit, transfer): add the events
