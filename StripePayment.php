@@ -458,6 +458,9 @@ class StripePayment extends AbstractPaymentModule implements BalanceChargingPaym
             'client_reference_id' => $order->getRef(),
             'line_items' => $lineItems,
             'mode' => 'payment',
+            // Copied by Stripe onto the PaymentIntent it creates later for this session. Without the id of the
+            // order, which is what tells the PaymentIntent of the embedded payment form (OrderPaymentIntent).
+            'payment_intent_data' => ['metadata' => ['order_ref' => (string) $order->getRef()]],
             // Flexy's checkout routes: the Thelia 2 /order/placed and /order/failed pages are gone.
             'success_url' => URL::getInstance()->absoluteUrl('/checkout/confirm'),
             'cancel_url' => URL::getInstance()->absoluteUrl('/checkout/failed', ['order_id' => $order->getId()]),

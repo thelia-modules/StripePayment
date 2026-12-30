@@ -6,6 +6,7 @@ namespace StripePayment\Tests;
 
 require_once __DIR__.'/PaymentPartsFixtures.php';
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use StripePayment\Controller\StripeWebHooksController;
 use StripePayment\StripePayment;
 use Symfony\Component\HttpFoundation\Request;
@@ -123,6 +124,86 @@ final class WebhookConfirmationTest extends IntegrationTestCase
         self::assertTrue($this->reread($order)->isPaid());
     }
 
+    /**
+     * Stripe sends the events of a payment together, delivers them in any order, and may deliver one twice.
+     *
+     * @param list<string> $deliveries
+     */
+    #[DataProvider('deliveriesOfAPaidSession')]
+    public function testTheOrderOfACheckoutSessionIsPaidOnceAndKeepsItsPaymentIntent(array $deliveries): void
+    {
+        $order = $this->orderOf100();
+        $payments = 0;
+        $this->dispatcher()->addListener(TheliaEvents::ORDER_UPDATE_STATUS, static function () use (&$payments): void {
+            ++$payments;
+        }, 1024);
+        $events = [
+            'refused' => $this->paymentIntentOf($order, 'payment_intent.payment_failed'),
+            'succeeded' => $this->paymentIntentOf($order, 'payment_intent.succeeded'),
+            'completed' => $this->checkoutSessionOf($order, 'checkout.session.completed', 'paid', 'pi_of_the_session'),
+        ];
+
+        foreach ($deliveries as $delivery) {
+            $response = $this->receive($events[$delivery]);
+
+            self::assertSame(Response::HTTP_OK, $response->getStatusCode(), $delivery.': '.$response->getContent());
+            self::assertFalse($this->reread($order)->isCancelled(), $delivery);
+        }
+
+        self::assertTrue($this->reread($order)->isPaid());
+        self::assertSame('pi_of_the_session', $this->reread($order)->getTransactionRef());
+        self::assertSame(1, $payments);
+    }
+
+    /**
+     * @return iterable<string, array{list<string>}>
+     */
+    public static function deliveriesOfAPaidSession(): iterable
+    {
+        yield 'in the order of the payment' => [['succeeded', 'succeeded', 'completed', 'completed']];
+        yield 'the session first' => [['completed', 'completed', 'succeeded', 'succeeded']];
+        yield 'a first card refused' => [['refused', 'refused', 'succeeded', 'succeeded', 'completed', 'completed']];
+        yield 'the refusal delivered last' => [['completed', 'completed', 'succeeded', 'succeeded', 'refused', 'refused']];
+    }
+
+    /**
+     * Its PaymentIntent names no order: the refusal, answered 404 until the session was completed, is sent again.
+     */
+    public function testARefusalSentAgainNeverCancelsTheOrderOfASessionOpenedBeforeTheUpdate(): void
+    {
+        $order = $this->orderOf100();
+        $refusal = $this->paymentIntentOf($order, 'payment_intent.payment_failed', []);
+        self::assertSame(Response::HTTP_NOT_FOUND, $this->receive($refusal)->getStatusCode());
+
+        $this->receive($this->checkoutSessionOf($order, 'checkout.session.completed', 'unpaid', 'pi_of_the_session'));
+        self::assertSame(Response::HTTP_OK, $this->receive($refusal)->getStatusCode());
+        self::assertTrue($this->reread($order)->isNotPaid());
+
+        $this->receive($this->checkoutSessionOf($order, 'checkout.session.async_payment_succeeded', 'paid', 'pi_of_the_session'));
+        self::assertSame(Response::HTTP_OK, $this->receive($refusal)->getStatusCode());
+        self::assertTrue($this->reread($order)->isPaid());
+    }
+
+    public function testAnOrderAlreadyPaidKeepsTheReferenceOfItsPayment(): void
+    {
+        $order = $this->orderOf100();
+        $this->receive($this->checkoutSessionOf($order, 'checkout.session.completed', 'paid', 'pi_first'));
+        $this->receive($this->checkoutSessionOf($order, 'checkout.session.completed', 'paid', 'pi_second'));
+
+        self::assertSame('pi_first', $this->reread($order)->getTransactionRef());
+    }
+
+    public function testTheCheckoutSessionNamesItsOrderOnThePaymentIntentStripeWillCreate(): void
+    {
+        $order = $this->orderOf100();
+        $module = new StripePayment();
+        $module->setContainer(static::getContainer());
+        $module->setRequest(static::getContainer()->get('request_stack')->getCurrentRequest());
+
+        // Never the id of the order: it marks the PaymentIntent of the embedded payment form.
+        self::assertSame(['metadata' => ['order_ref' => $order->getRef()]], $module->checkoutSessionPayload($order)['payment_intent_data'] ?? null);
+    }
+
     private function reread(Order $order): Order
     {
         return OrderQuery::create()->findPk($order->getId()) ?? self::fail('The order is gone.');
@@ -149,13 +230,28 @@ final class WebhookConfirmationTest extends IntegrationTestCase
     /**
      * @return array<string, mixed>
      */
-    private function checkoutSessionOf(Order $order, string $type, string $paymentStatus): array
+    private function checkoutSessionOf(Order $order, string $type, string $paymentStatus, ?string $paymentIntentId = null): array
     {
         return [
             'id' => 'evt_test',
             'object' => 'event',
             'type' => $type,
-            'data' => ['object' => ['id' => 'cs_test', 'object' => 'checkout.session', 'client_reference_id' => $order->getRef(), 'payment_status' => $paymentStatus]],
+            'data' => ['object' => ['id' => 'cs_test', 'object' => 'checkout.session', 'client_reference_id' => $order->getRef(), 'payment_status' => $paymentStatus, 'payment_intent' => $paymentIntentId]],
+        ];
+    }
+
+    /**
+     * @param array<string, string>|null $metadata those of a Checkout session of the module by default
+     *
+     * @return array<string, mixed>
+     */
+    private function paymentIntentOf(Order $order, string $type, ?array $metadata = null): array
+    {
+        return [
+            'id' => 'evt_test',
+            'object' => 'event',
+            'type' => $type,
+            'data' => ['object' => ['id' => 'pi_of_the_session', 'object' => 'payment_intent', 'metadata' => $metadata ?? ['order_ref' => $order->getRef()]]],
         ];
     }
 
